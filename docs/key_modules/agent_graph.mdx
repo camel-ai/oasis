@@ -111,3 +111,21 @@ agent_list = agent_graph.get_all_agents()
 ```python
 num_agents = agent_graph.get_num_nodes()
 ```
+
+# Relationship Initialization & Pluggable Sources
+
+Profile-based generators initialize `AgentGraph` relationships using a node-first, pluggable `RelationshipSource` pipeline:
+
+- **Supported source fields**:
+  - **Twitter CSV** (`generate_twitter_agent_graph`, `generate_agents`): reads `following_agentid_list` via `TwitterCsvRelationshipSource`. Each row index `0..N-1` maps to `agent_id`, and each target ID in `following_agentid_list` emits a directed `FOLLOW` relationship (`source_id` follower -> `target_id` followee).
+  - **Reddit JSON** (`generate_reddit_agent_graph`, `generate_reddit_agents`): defaults to `EmptyRelationshipSource` (0 edges) because the Reddit JSON profile schema does not define initial follow relationships.
+- **Validation & deduplication**:
+  - All agent nodes are created before edges are applied, so forward references (e.g., agent `1` following agent `32`) succeed.
+  - Self-follows, unknown agent IDs, and malformed entries are skipped with a warning log without invalidating other valid relationships.
+  - Duplicate `(rel_type, source_id, target_id)` entries are deduplicated.
+- **Graph-only vs. database-backed initialization**:
+  - **Graph-only** (`generate_twitter_agent_graph`, `generate_reddit_agent_graph`): populates `AgentGraph` (`igraph` or `neo4j` backend) in a batch via `AgentGraph.add_relationships(...)`.
+  - **Database-backed** (`generate_agents`): populates `AgentGraph` and persists the exact same normalized relationship set to the platform SQLite `follow` table and `num_followings`/`num_followers` counters.
+- **Custom sources**: Pass any `RelationshipSource` implementation (returning `Relationship` instances with optional `weight`, `timestamp`, and `attributes`) via the `relationship_source` parameter without modifying `AgentGraph`.
+- **Social-physics topologies**: Use `AgentGraph.init_follow_relations(...)` or `TopologyRelationshipSource(TopologyConfig(...))` to deterministically initialize directed `watts_strogatz`, `barabasi_albert`, `erdos_renyi`, or `stochastic_block` networks (`out_degree`, `mutual`, or `random_directed`), and `compute_topology_diagnostics(...)` to inspect node count, edge count, directed density, and average clustering.
+

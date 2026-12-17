@@ -13,12 +13,19 @@
 # =========== Copyright 2023 @ CAMEL-AI.org. All Rights Reserved. ===========
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 import igraph as ig
 from neo4j import GraphDatabase
 
 from oasis.social_agent.agent import SocialAgent
+from oasis.social_agent.relationships import Relationship, RelationshipType
+from oasis.social_agent.topology import (
+    DirectedMode,
+    TopologyConfig,
+    TopologyType,
+    build_follow_graph,
+)
 from oasis.social_platform.config import Neo4jConfig
 
 
@@ -61,6 +68,22 @@ class Neo4jHandler:
                 dst_agent_id,
             )
 
+    def add_edges_batch(
+        self,
+        edges: Sequence[tuple[int, int]],
+        batch_size: int = 1000,
+    ) -> None:
+        """Create ``FOLLOW`` relationships in chunked Neo4j transactions."""
+        if not edges:
+            return
+        with self.driver.session() as session:
+            for start in range(0, len(edges), batch_size):
+                chunk = [
+                    {"src": src, "dst": dst}
+                    for src, dst in edges[start:start + batch_size]
+                ]
+                session.write_transaction(self._add_edges_batch, chunk)
+
     def remove_edge(self, src_agent_id: int, dst_agent_id: int):
         with self.driver.session() as session:
             session.write_transaction(
@@ -80,6 +103,10 @@ class Neo4jHandler:
     def reset_graph(self):
         with self.driver.session() as session:
             session.write_transaction(self._reset_graph)
+
+    def clear_edges(self):
+        with self.driver.session() as session:
+            session.write_transaction(self._clear_edges)
 
     @staticmethod
     def _create_and_return_agent(tx: Any, agent_id: int):
@@ -104,13 +131,22 @@ class Neo4jHandler:
     def _add_and_return_edge(tx: Any, src_agent_id: int, dst_agent_id: int):
         query = """
         MATCH (a:Agent {id: $src_agent_id}), (b:Agent {id: $dst_agent_id})
-        CREATE (a)-[r:FOLLOW]->(b)
+        MERGE (a)-[r:FOLLOW]->(b)
         RETURN r
         """
         result = tx.run(query,
                         src_agent_id=src_agent_id,
                         dst_agent_id=dst_agent_id)
         return result.single()
+
+    @staticmethod
+    def _add_edges_batch(tx: Any, edges: list[dict[str, int]]):
+        query = """
+        UNWIND $edges AS edge
+        MATCH (a:Agent {id: edge.src}), (b:Agent {id: edge.dst})
+        MERGE (a)-[:FOLLOW]->(b)
+        """
+        tx.run(query, edges=edges)
 
     @staticmethod
     def _remove_and_return_edge(tx: Any, src_agent_id: int, dst_agent_id: int):
@@ -171,6 +207,14 @@ class Neo4jHandler:
         """
         tx.run(query)
 
+    @staticmethod
+    def _clear_edges(tx: Any):
+        query = """
+        MATCH ()-[r:FOLLOW]->()
+        DELETE r
+        """
+        tx.run(query)
+
 
 class AgentGraph:
     r"""AgentGraph class to manage the social graph of agents."""
@@ -204,10 +248,101 @@ class AgentGraph:
         self.agent_mappings[agent.social_agent_id] = agent
 
     def add_edge(self, agent_id_0: int, agent_id_1: int):
-        try:
+        if agent_id_0 not in self.agent_mappings:
+            raise KeyError(
+                f"Source agent_id={agent_id_0} is not in AgentGraph."
+            )
+        if agent_id_1 not in self.agent_mappings:
+            raise KeyError(
+                f"Target agent_id={agent_id_1} is not in AgentGraph."
+            )
+        if self.backend == "igraph":
+            if not self.graph.are_connected(agent_id_0, agent_id_1):
+                self.graph.add_edge(agent_id_0, agent_id_1)
+        else:
             self.graph.add_edge(agent_id_0, agent_id_1)
-        except Exception:
-            pass
+
+    def add_relationships(self, relationships: Sequence[Relationship]) -> int:
+        """Batch-apply normalized relationships to the graph backend.
+
+        Returns the number of unique relationships applied.
+        """
+        if not relationships:
+            return 0
+
+        unique_pairs: list[tuple[int, int]] = []
+        seen: set[tuple[int, int]] = set()
+        for rel in relationships:
+            if rel.rel_type != RelationshipType.FOLLOW:
+                raise ValueError(
+                    f"Unsupported relationship type: {rel.rel_type}"
+                )
+            if rel.source_id not in self.agent_mappings:
+                raise KeyError(
+                    f"Source agent_id={rel.source_id} is not in AgentGraph."
+                )
+            if rel.target_id not in self.agent_mappings:
+                raise KeyError(
+                    f"Target agent_id={rel.target_id} is not in AgentGraph."
+                )
+            pair = (rel.source_id, rel.target_id)
+            if pair not in seen:
+                seen.add(pair)
+                unique_pairs.append(pair)
+
+        if self.backend == "igraph":
+            new_pairs = [
+                pair for pair in unique_pairs
+                if not self.graph.are_connected(pair[0], pair[1])
+            ]
+            if new_pairs:
+                self.graph.add_edges(new_pairs)
+            return len(new_pairs)
+
+        self.graph.add_edges_batch(unique_pairs)
+        return len(unique_pairs)
+
+    def init_follow_relations(
+        self,
+        config: TopologyConfig | None = None,
+        *,
+        topology: TopologyType | str = TopologyType.WATTS_STROGATZ,
+        directed_mode: DirectedMode = "out_degree",
+        seed: int | None = 42,
+        clear_existing: bool = False,
+        **kwargs: Any,
+    ) -> dict[int, set[int]]:
+        """Initialize agent follow relationships from a social-physics topology.
+
+        Returns a mapping of ``follower_agent_id -> set_of_followee_agent_ids``
+        for deterministic inspection and logging.
+        """
+        cfg = config or TopologyConfig(
+            topology=topology,
+            directed_mode=directed_mode,
+            seed=seed,
+            clear_existing=clear_existing,
+            **kwargs,
+        )
+        if cfg.clear_existing:
+            if self.backend == "igraph":
+                self.graph.delete_edges(None)
+            else:
+                self.graph.clear_edges()
+
+        agent_ids = [agent_id for agent_id, _ in self.get_agents()]
+        follow_map = build_follow_graph(agent_ids, cfg)
+        relationships = [
+            Relationship(
+                source_id=src,
+                target_id=dst,
+                rel_type=RelationshipType.FOLLOW,
+            )
+            for src, targets in follow_map.items()
+            for dst in sorted(targets)
+        ]
+        self.add_relationships(relationships)
+        return follow_map
 
     def remove_agent(self, agent: SocialAgent):
         if self.backend == "igraph":
