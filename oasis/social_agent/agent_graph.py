@@ -20,12 +20,8 @@ from neo4j import GraphDatabase
 
 from oasis.social_agent.agent import SocialAgent
 from oasis.social_agent.relationships import Relationship, RelationshipType
-from oasis.social_agent.topology import (
-    DirectedMode,
-    TopologyConfig,
-    TopologyType,
-    build_follow_graph,
-)
+from oasis.social_agent.topology import (DirectedMode, TopologyConfig,
+                                         TopologyType, build_follow_graph)
 from oasis.social_platform.config import Neo4jConfig
 
 
@@ -312,7 +308,7 @@ class AgentGraph:
         clear_existing: bool = False,
         **kwargs: Any,
     ) -> dict[int, set[int]]:
-        """Initialize agent follow relationships from a social-physics topology.
+        """Initialize follow relationships from a social-physics topology.
 
         Returns a mapping of ``follower_agent_id -> set_of_followee_agent_ids``
         for deterministic inspection and logging.

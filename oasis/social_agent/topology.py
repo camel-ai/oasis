@@ -35,7 +35,7 @@ DirectedMode = Literal["out_degree", "mutual", "random_directed"]
 
 @dataclass(frozen=True)
 class TopologyConfig:
-    """Configuration for initializing follow edges from a social-physics topology."""
+    """Configuration for initializing follow edges from a topology."""
 
     topology: TopologyType | str
     directed_mode: DirectedMode = "out_degree"
@@ -335,7 +335,7 @@ def build_follow_graph(
 def compute_topology_diagnostics(
     follow_map: dict[int, set[int]],
 ) -> TopologyDiagnostics:
-    """Compute lightweight structural diagnostics for a follow adjacency map."""
+    """Compute structural diagnostics for a follow adjacency map."""
     nodes = list(follow_map.keys())
     n = len(nodes)
     edge_count = sum(len(targets) for targets in follow_map.values())

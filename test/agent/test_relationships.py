@@ -23,17 +23,12 @@ import pytest
 
 from oasis.social_agent.agent import SocialAgent
 from oasis.social_agent.agent_graph import AgentGraph
-from oasis.social_agent.agents_generator import (
-    generate_agents,
-    generate_reddit_agent_graph,
-    generate_twitter_agent_graph,
-)
+from oasis.social_agent.agents_generator import (generate_agents,
+                                                 generate_reddit_agent_graph,
+                                                 generate_twitter_agent_graph)
 from oasis.social_agent.relationships import (
-    Relationship,
-    RelationshipType,
-    TwitterCsvRelationshipSource,
-    normalize_and_validate_relationships,
-)
+    Relationship, RelationshipType, TwitterCsvRelationshipSource,
+    normalize_and_validate_relationships)
 from oasis.social_platform.channel import Channel
 from oasis.social_platform.config import Neo4jConfig, UserInfo
 from oasis.social_platform.platform import Platform
@@ -115,7 +110,7 @@ def test_add_edge_raises_on_missing_nodes():
 @pytest.mark.asyncio
 async def test_generate_twitter_agent_graph_node_first_and_direction(tmp_path):
     csv_path = tmp_path / "twitter_users.csv"
-    # Agent 0 follows agent 2 (forward reference), with duplicate and self-follow
+    # Agent 0 follows agent 2 (forward ref), with duplicate & self-follow
     _write_sample_twitter_csv(
         csv_path,
         [

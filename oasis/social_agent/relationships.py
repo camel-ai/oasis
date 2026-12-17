@@ -129,7 +129,8 @@ class TwitterCsvRelationshipSource:
             for target in parsed:
                 if isinstance(target, bool) or not isinstance(target, int):
                     relationship_log.warning(
-                        "Skipping non-integer target %r in %s for agent_id=%s.",
+                        "Skipping non-integer target %r in %s "
+                        "(agent_id=%s).",
                         target,
                         self.column_name,
                         agent_id,
@@ -160,14 +161,16 @@ def normalize_and_validate_relationships(
     for rel in relationships:
         if rel.source_id not in valid_agent_ids:
             relationship_log.warning(
-                "Skipping relationship with unknown source_id=%s -> target_id=%s.",
+                "Skipping relationship with unknown source_id=%s "
+                "-> target_id=%s.",
                 rel.source_id,
                 rel.target_id,
             )
             continue
         if rel.target_id not in valid_agent_ids:
             relationship_log.warning(
-                "Skipping relationship with unknown target_id=%s (source_id=%s).",
+                "Skipping relationship with unknown target_id=%s "
+                "(source_id=%s).",
                 rel.target_id,
                 rel.source_id,
             )

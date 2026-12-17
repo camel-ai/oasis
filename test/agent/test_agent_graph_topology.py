@@ -16,13 +16,10 @@ import pytest
 from oasis.social_agent.agent import SocialAgent
 from oasis.social_agent.agent_graph import AgentGraph
 from oasis.social_agent.agents_generator import generate_reddit_agent_graph
-from oasis.social_agent.topology import (
-    TopologyConfig,
-    TopologyRelationshipSource,
-    TopologyType,
-    build_follow_graph,
-    compute_topology_diagnostics,
-)
+from oasis.social_agent.topology import (TopologyConfig,
+                                         TopologyRelationshipSource,
+                                         TopologyType, build_follow_graph,
+                                         compute_topology_diagnostics)
 from oasis.social_platform.channel import Channel
 from oasis.social_platform.config import UserInfo
 
@@ -213,8 +210,12 @@ async def test_topology_relationship_source_with_generator(tmp_path):
 @pytest.mark.parametrize(
     "bad_cfg",
     [
-        TopologyConfig(topology=TopologyType.WATTS_STROGATZ, k=10, p_rewire=0.2),
-        TopologyConfig(topology=TopologyType.WATTS_STROGATZ, k=4, p_rewire=1.5),
+        TopologyConfig(
+            topology=TopologyType.WATTS_STROGATZ, k=10, p_rewire=0.2
+        ),
+        TopologyConfig(
+            topology=TopologyType.WATTS_STROGATZ, k=4, p_rewire=1.5
+        ),
         TopologyConfig(topology=TopologyType.BARABASI_ALBERT, m=20),
         TopologyConfig(topology=TopologyType.ERDOS_RENYI, p_edge=-0.1),
         TopologyConfig(
@@ -224,6 +225,8 @@ async def test_topology_relationship_source_with_generator(tmp_path):
         ),
     ],
 )
-def test_invalid_topology_parameters_raise_value_error(bad_cfg: TopologyConfig):
+def test_invalid_topology_parameters_raise_value_error(
+    bad_cfg: TopologyConfig,
+):
     with pytest.raises(ValueError):
         build_follow_graph(list(range(8)), bad_cfg)
