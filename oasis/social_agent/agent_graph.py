@@ -326,7 +326,7 @@ class AgentGraph:
         )
         if cfg.clear_existing:
             if self.backend == "igraph":
-                self.graph.delete_edges(None)
+                self.graph.delete_edges(self.graph.es)
             else:
                 self.graph.clear_edges()
 

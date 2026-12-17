@@ -201,7 +201,7 @@ async def test_generate_agents_graph_and_db_parity(tmp_path):
     graph = await generate_agents(
         agent_info_path=str(csv_path),
         channel=channel,
-        model=MagicMock(),
+        model=None,
         start_time=0,
         twitter=platform,
     )
