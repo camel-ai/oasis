@@ -16,7 +16,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
-from typing import List, Optional, Union
+from typing import List, Literal, Optional, Union
 
 import pandas as pd
 import tqdm
@@ -26,6 +26,12 @@ from camel.models import BaseModelBackend, ModelManager
 from camel.types import OpenAIBackendRole
 
 from oasis.social_agent import AgentGraph, SocialAgent
+from oasis.social_agent.relationships import (
+    EmptyRelationshipSource,
+    RelationshipSource,
+    TwitterCsvRelationshipSource,
+    normalize_and_validate_relationships,
+)
 from oasis.social_platform import Channel, Platform
 from oasis.social_platform.config import Neo4jConfig, UserInfo
 from oasis.social_platform.typing import ActionType
@@ -40,6 +46,7 @@ async def generate_agents(
     twitter: Platform = None,
     available_actions: list[ActionType] = None,
     neo4j_config: Neo4jConfig | None = None,
+    relationship_source: RelationshipSource | None = None,
 ) -> AgentGraph:
     """TODO: need update the description of args and check
     Generate and return a dictionary of agents from the agent
@@ -73,6 +80,7 @@ async def generate_agents(
     user_update1 = []
     user_update2 = []
     post_list = []
+    valid_agent_ids: set[int] = set()
 
     for agent_id in range(len(agent_info)):
         profile = {
@@ -100,6 +108,7 @@ async def generate_agents(
         )
 
         agent_graph.add_agent(agent)
+        valid_agent_ids.add(agent_id)
         # TODO we should not use following_count and followers_count
         # We should calculate the number of followings and followers
         # based on the graph because the following situation is dynamic.
@@ -117,21 +126,23 @@ async def generate_agents(
             num_followers,
         ))
 
-        following_id_list = ast.literal_eval(
-            agent_info["following_agentid_list"][agent_id])
-        if not isinstance(following_id_list, int):
-            if len(following_id_list) != 0:
-                for follow_id in following_id_list:
-                    follow_list.append((agent_id, follow_id, start_time))
-                    user_update1.append((agent_id, ))
-                    user_update2.append((follow_id, ))
-                    agent_graph.add_edge(agent_id, follow_id)
-
         previous_posts = ast.literal_eval(
             agent_info["previous_tweets"][agent_id])
         if len(previous_posts) != 0:
             for post in previous_posts:
                 post_list.append((agent_id, post, start_time, 0, 0))
+
+    source = relationship_source or TwitterCsvRelationshipSource()
+    raw_relationships = source.extract_relationships(agent_info)
+    normalized_relationships = normalize_and_validate_relationships(
+        raw_relationships,
+        valid_agent_ids,
+    )
+    agent_graph.add_relationships(normalized_relationships)
+    for rel in normalized_relationships:
+        follow_list.append((rel.source_id, rel.target_id, start_time))
+        user_update1.append((rel.source_id, ))
+        user_update2.append((rel.target_id, ))
 
     # generate_log.info('agent gegenerate finished.')
 
@@ -438,6 +449,7 @@ async def generate_reddit_agents(
     model: Optional[Union[BaseModelBackend, List[BaseModelBackend],
                           ModelManager]] = None,
     available_actions: list[ActionType] = None,
+    relationship_source: RelationshipSource | None = None,
 ) -> AgentGraph:
     if agent_user_id_mapping is None:
         agent_user_id_mapping = {}
@@ -531,6 +543,21 @@ async def generate_reddit_agents(
     tasks = [process_agent(i) for i in range(len(agent_info))]
     await asyncio.gather(*tasks)
 
+    source = relationship_source or EmptyRelationshipSource()
+    raw_relationships = source.extract_relationships(agent_info)
+    normalized_relationships = normalize_and_validate_relationships(
+        raw_relationships,
+        set(agent_graph.agent_mappings.keys()),
+    )
+    if normalized_relationships:
+        agent_graph.add_relationships(normalized_relationships)
+        for rel in normalized_relationships:
+            target_user_id = agent_user_id_mapping.get(rel.target_id)
+            if target_user_id is not None:
+                await agent_graph.get_agent(rel.source_id).env.action.follow(
+                    target_user_id
+                )
+
     return agent_graph
 
 
@@ -569,8 +596,12 @@ async def generate_reddit_agent_graph(
     model: Optional[Union[BaseModelBackend, List[BaseModelBackend],
                           ModelManager]] = None,
     available_actions: list[ActionType] = None,
+    relationship_source: RelationshipSource | None = None,
+    backend: Literal["igraph", "neo4j"] = "igraph",
+    neo4j_config: Neo4jConfig | None = None,
 ) -> AgentGraph:
-    agent_graph = AgentGraph()
+    agent_graph = (AgentGraph() if neo4j_config is None and backend == "igraph"
+                   else AgentGraph(backend=backend, neo4j_config=neo4j_config))
     with open(profile_path, "r") as file:
         agent_info = json.load(file)
 
@@ -608,6 +639,14 @@ async def generate_reddit_agent_graph(
 
     tasks = [process_agent(i) for i in range(len(agent_info))]
     await asyncio.gather(*tasks)
+
+    source = relationship_source or EmptyRelationshipSource()
+    raw_relationships = source.extract_relationships(agent_info)
+    normalized_relationships = normalize_and_validate_relationships(
+        raw_relationships,
+        set(agent_graph.agent_mappings.keys()),
+    )
+    agent_graph.add_relationships(normalized_relationships)
     return agent_graph
 
 
@@ -616,11 +655,16 @@ async def generate_twitter_agent_graph(
     model: Optional[Union[BaseModelBackend, List[BaseModelBackend],
                           ModelManager]] = None,
     available_actions: list[ActionType] = None,
+    relationship_source: RelationshipSource | None = None,
+    backend: Literal["igraph", "neo4j"] = "igraph",
+    neo4j_config: Neo4jConfig | None = None,
 ) -> AgentGraph:
     agent_info = pd.read_csv(profile_path)
 
-    agent_graph = AgentGraph()
+    agent_graph = (AgentGraph() if neo4j_config is None and backend == "igraph"
+                   else AgentGraph(backend=backend, neo4j_config=neo4j_config))
 
+    valid_agent_ids: set[int] = set()
     for agent_id in range(len(agent_info)):
         profile = {
             "nodes": [],
@@ -646,4 +690,13 @@ async def generate_twitter_agent_graph(
         )
 
         agent_graph.add_agent(agent)
+        valid_agent_ids.add(agent_id)
+
+    source = relationship_source or TwitterCsvRelationshipSource()
+    raw_relationships = source.extract_relationships(agent_info)
+    normalized_relationships = normalize_and_validate_relationships(
+        raw_relationships,
+        valid_agent_ids,
+    )
+    agent_graph.add_relationships(normalized_relationships)
     return agent_graph
