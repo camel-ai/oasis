@@ -1,0 +1,115 @@
+---
+title: 'Measure Reddit feed exposure'
+description: 'Compare cached recommendations with the posts returned by refresh and recorded in the trace.'
+---
+
+Which posts can an agent see, and which ones actually reach its feed?
+The default Reddit environment caches up to 100 candidates per user and
+samples five on each refresh. A post with the highest hot score can miss
+several refreshes in a row.
+
+## Audit a fixed candidate pool
+
+Run this script in a Python environment with OASIS installed. It uses an
+in-memory database and calls the platform directly, so you can check the
+feed without an LLM or an API key.
+
+The two accounts are a reader and an author. All 120 posts have the same
+timestamp and no dislikes. Likes increase with the post ID, so post 120
+has the highest hot score. The script updates the cache once and leaves
+the posts unchanged throughout each trial.
+
+```python
+import asyncio
+import json
+import random
+
+from oasis import Platform
+
+
+async def audit(pool_size, refreshes=1000):
+    platform = Platform(
+        db_path=":memory:",
+        recsys_type="reddit",
+        show_score=True,
+        max_rec_post_len=pool_size,
+        refresh_rec_post_count=5,
+    )
+    db = platform.db
+    try:
+        for uid, name in enumerate(("reader", "author")):
+            result = await platform.sign_up(uid, (name, name, ""))
+            if not result["success"]:
+                raise RuntimeError(result)
+
+        # Insert a controlled fixture with no time advantage for newer posts.
+        db.executemany(
+            "INSERT INTO post (post_id, user_id, content, created_at, num_likes) "
+            "VALUES (?, 1, ?, '2025-01-01 00:00:00', ?)",
+            [(i, f"Post {i}", i) for i in range(1, 121)],
+        )
+        db.commit()
+        await platform.update_rec_table()
+        candidates = {
+            row[0] for row in db.execute("SELECT post_id FROM rec WHERE user_id = 0")
+        }
+        assert candidates == set(range(121 - pool_size, 121))
+
+        random.seed(42)
+        feeds = []
+        for _ in range(refreshes):
+            result = await platform.refresh(0)
+            if not result["success"]:
+                raise RuntimeError(result)
+            ids = [post["post_id"] for post in result["posts"]]
+            assert len(ids) == len(set(ids)) == 5
+            assert set(ids) <= candidates
+            feeds.append(ids)
+
+        rows = db.execute(
+            "SELECT info FROM trace WHERE user_id = 0 AND action = 'refresh' "
+            "ORDER BY rowid"
+        )
+        logged = [
+            [post["post_id"] for post in json.loads(info)["posts"]]
+            for (info,) in rows
+        ]
+        assert logged == feeds
+        hits = sum(120 in ids for ids in logged)
+        print(f"{len(candidates)} candidates, post 120 appeared {hits}/{refreshes} times")
+    finally:
+        db.close()
+
+
+async def main():
+    await audit(100)
+    await audit(5)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+## Interpret the results
+
+With 100 candidates, each cached post has a 5% chance of appearing per
+refresh. Expect roughly 50 appearances in 1,000 refreshes. With five
+candidates, every refresh includes all five posts. Exact counts in the
+first trial can vary across Python and SQLite versions.
+
+The `rec` table stores membership without a rank column. The final SQL
+lookup uses `IN` without an explicit ordering, so even a five-post pool
+does not guarantee display in hot-score order. To study position effects,
+record the ordered IDs from each refresh and check that the positions
+differ between conditions.
+
+## Apply this to a simulation
+
+In a [Reddit simulation](/cookbooks/reddit_simulation), each environment
+step updates the cache before running actions. Save the candidate IDs at
+each update if you need historical pools. The final `rec` table only
+describes the latest cache.
+
+Count feed exposures from `trace.info` for `refresh` events. Count likes
+and comments separately. A returned post is evidence of feed delivery,
+not proof that the agent read it or acted on it.
