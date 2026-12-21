@@ -16,8 +16,30 @@ from .agent_graph import AgentGraph
 from .agents_generator import (generate_agents_100w,
                                generate_reddit_agent_graph,
                                generate_twitter_agent_graph)
+from .relationships import (EmptyRelationshipSource, Relationship,
+                            RelationshipSource, RelationshipType,
+                            TwitterCsvRelationshipSource,
+                            normalize_and_validate_relationships)
+from .topology import (TopologyConfig, TopologyDiagnostics,
+                       TopologyRelationshipSource, TopologyType,
+                       build_follow_graph, compute_topology_diagnostics)
 
 __all__ = [
-    "SocialAgent", "AgentGraph", "generate_agents_100w",
-    "generate_reddit_agent_graph", "generate_twitter_agent_graph"
+    "SocialAgent",
+    "AgentGraph",
+    "generate_agents_100w",
+    "generate_reddit_agent_graph",
+    "generate_twitter_agent_graph",
+    "Relationship",
+    "RelationshipSource",
+    "RelationshipType",
+    "TwitterCsvRelationshipSource",
+    "EmptyRelationshipSource",
+    "normalize_and_validate_relationships",
+    "TopologyConfig",
+    "TopologyDiagnostics",
+    "TopologyRelationshipSource",
+    "TopologyType",
+    "build_follow_graph",
+    "compute_topology_diagnostics",
 ]
