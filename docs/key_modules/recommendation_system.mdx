@@ -117,66 +117,53 @@ The `allow_self_rating` parameter controls whether users can rate their own cont
 - `allow_self_rating=True`: Users can like/dislike their own posts and comments
 - `allow_self_rating=False`: Users cannot rate their own content
 
-## Recommendation System Implementation
-
-The recommendation systems in OASIS are implemented in the platform's `update_rec_table` method, which uses different algorithms based on the configured `recsys_type`:
-
-```python
-async def update_rec_table(self):
-    # Recsys(trace/user/post table), refresh rec table
-    if self.recsys_type == RecsysType.REDDIT:
-        user_ids = fetch_table_from_db(self.db, "user", "user_id", None,
-                                        columns=["user_id"])
-        post_ids = fetch_table_from_db(self.db, "post", "post_id", None)
-        user_ids = [user_id[0] for user_id in user_ids]
-        rec_sys_reddit(
-            self.db,
-            self.db_cursor,
-            self.max_rec_post_len,
-            self.sandbox_clock.get_time_step(),
-            user_ids,
-            post_ids,
-        )
-    elif self.recsys_type == RecsysType.RANDOM:
-        user_ids = fetch_table_from_db(self.db, "user", "user_id", None,
-                                        columns=["user_id"])
-        post_ids = fetch_table_from_db(self.db, "post", "post_id", None)
-        user_ids = [user_id[0] for user_id in user_ids]
-        rec_sys_random(
-            self.db,
-            self.db_cursor,
-            self.max_rec_post_len,
-            user_ids,
-            post_ids,
-        )
-    elif self.recsys_type == RecsysType.TWHIN:
-        user_post_matrix = fetch_rec_table_as_matrix(
-            self.db,
-            "rec_post",
-            "user_id",
-            "post_id",
-            "timestamp",
-        )
-        rec_sys_personalized_twh(
-            self.db,
-            self.db_cursor,
-            self.max_rec_post_len,
-            user_post_matrix,
-            use_openai_embedding=self.use_openai_embedding,
-        )
-    else:
-        trace_data = fetch_table_from_db(self.db, "trace", "trace_id", None)
-        rec_sys_personalized_with_trace(
-            self.db,
-            self.db_cursor,
-            self.max_rec_post_len,
-            trace_data,
-        )
-```
-
 ## Custom Recommendation Systems
 
-For advanced use cases, you can implement custom recommendation algorithms by creating a specialized Platform class and overriding the `update_rec_table` method.
+Pass a function as `custom_recsys` to `oasis.make` to choose the candidate
+posts for each user. This example recommends the newest posts from accounts
+each reader follows. It uses the existing `agent_graph` from your simulation.
+
+```python
+import oasis
+
+
+def recent_from_followees(cursor, limit):
+    rows = cursor.execute("""
+        SELECT DISTINCT f.follower_id, p.post_id, p.created_at
+        FROM follow AS f JOIN post AS p ON p.user_id = f.followee_id
+        ORDER BY f.follower_id, p.created_at DESC, p.post_id DESC
+    """)
+    candidates = {}
+    for reader, post_id, _ in rows:
+        posts = candidates.setdefault(reader, [])
+        if len(posts) < limit:
+            posts.append(post_id)
+    return candidates
+
+
+env = oasis.make(
+    agent_graph=agent_graph,
+    platform=oasis.DefaultPlatformType.REDDIT,
+    database_path="simulation.db",
+    custom_recsys=recent_from_followees,
+)
+```
+
+Before each step's actions, the platform calls the function with a SQLite
+cursor and the per-user limit (`max_rec_post_len`). Use the cursor to read
+any simulation table, including the previous `rec` cache. Run queries
+synchronously and leave writes and transaction control to the platform.
+
+Return a mapping from integer user IDs to sequences of unique integer post
+IDs. Each sequence must fit the limit. The result replaces the entire cache.
+Omitted users get no cached posts, and returning `{}` clears the cache.
+If the function raises or returns invalid IDs, the update fails and the
+previous cache stays in place.
+
+The function changes candidate selection only. Refresh still samples from
+the cache and may add posts from followed accounts on Twitter. The order of
+IDs in the return value does not guarantee display order. Omit
+`custom_recsys` to use the platform's built-in algorithm.
 
 ## Related Topics
 

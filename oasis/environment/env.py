@@ -12,6 +12,7 @@
 # limitations under the License.
 # =========== Copyright 2023 @ CAMEL-AI.org. All Rights Reserved. ===========
 import asyncio
+import inspect
 import logging
 import os
 from datetime import datetime
@@ -22,7 +23,7 @@ from oasis.social_agent.agent import SocialAgent
 from oasis.social_agent.agent_graph import AgentGraph
 from oasis.social_agent.agents_generator import generate_custom_agents
 from oasis.social_platform.channel import Channel
-from oasis.social_platform.platform import Platform
+from oasis.social_platform.platform import CustomRecsys, Platform
 from oasis.social_platform.typing import (ActionType, DefaultPlatformType,
                                           RecsysType)
 
@@ -53,6 +54,7 @@ class OasisEnv:
         platform: Union[DefaultPlatformType, Platform],
         database_path: str = None,
         semaphore: int = 128,
+        custom_recsys: CustomRecsys | None = None,
     ) -> None:
         r"""Init the oasis environment.
 
@@ -63,7 +65,14 @@ class OasisEnv:
                 Or you can pass a custom `Platform` instance.
             database_path: The path to create a sqlite3 database. The file
                 extension must be `.db` such as `twitter_simulation.db`.
+            custom_recsys: Optional function taking a SQLite cursor and the
+                per-user cache limit. Return a mapping from user IDs to
+                sequences of post IDs to replace the built-in recommendations.
         """
+        if custom_recsys is not None and (
+                not callable(custom_recsys)
+                or inspect.iscoroutinefunction(custom_recsys)):
+            raise TypeError("custom_recsys must be a synchronous callable")
         # Initialize the agent graph
         self.agent_graph = agent_graph
         # Use a semaphore to limit the number of concurrent requests
@@ -114,6 +123,8 @@ class OasisEnv:
             raise ValueError(
                 f"Invalid platform: {platform}. You should pass a "
                 "DefaultPlatformType or a Platform instance.")
+
+        self.platform.custom_recsys = custom_recsys
 
     async def reset(self) -> None:
         r"""Start the platform and sign up the agents."""

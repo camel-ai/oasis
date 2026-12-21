@@ -19,6 +19,8 @@ import os
 import random
 import sqlite3
 import sys
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import closing
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -32,6 +34,8 @@ from oasis.social_platform.recsys import (rec_sys_personalized_twh,
                                           rec_sys_personalized_with_trace,
                                           rec_sys_random, rec_sys_reddit)
 from oasis.social_platform.typing import ActionType, RecsysType
+
+CustomRecsys = Callable[[sqlite3.Cursor, int], Mapping[int, Sequence[int]]]
 
 # Create log directory if it doesn't exist
 log_dir = "./log"
@@ -104,6 +108,7 @@ class Platform:
         # The maximum number of posts per user in the recommendation
         # table (buffer)
         self.max_rec_post_len = max_rec_post_len
+        self.custom_recsys: CustomRecsys | None = None
         # rec prob between random and personalized
         self.rec_prob = 0.7
         self.use_openai_embedding = use_openai_embedding
@@ -325,7 +330,58 @@ class Platform:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def _custom_rec_rows(
+        self, result: Mapping[int, Sequence[int]]
+    ) -> Iterator[tuple[int, int]]:
+        if not isinstance(result, Mapping):
+            raise TypeError("custom_recsys must return a mapping")
+
+        users = {uid for uid, in self.db.execute("SELECT user_id FROM user")}
+        for user_id, post_ids in result.items():
+            if not isinstance(user_id, int) or isinstance(user_id, bool):
+                raise TypeError("User IDs must be integers")
+            if user_id not in users:
+                raise ValueError(f"Unknown user {user_id}")
+            if (not isinstance(post_ids, Sequence)
+                    or isinstance(post_ids, (str, bytes, bytearray))):
+                raise TypeError("Expected a sequence of post IDs")
+            if len(post_ids) > self.max_rec_post_len:
+                raise ValueError(f"Too many posts for user {user_id}")
+            if any(not isinstance(pid, int) or isinstance(pid, bool)
+                   for pid in post_ids):
+                raise TypeError("Post IDs must be integers")
+            if len(set(post_ids)) != len(post_ids):
+                raise ValueError(f"Duplicate posts for user {user_id}")
+            for post_id in post_ids:
+                yield user_id, post_id
+
+    def _update_custom_rec_table(self, recommend: CustomRecsys) -> None:
+        # Preserve the previous cache and any caller-owned transaction.
+        self.db.execute("SAVEPOINT custom_recsys")
+        try:
+            # Run the callback while the previous cache is still visible.
+            with closing(self.db.cursor()) as cursor:
+                result = recommend(cursor, self.max_rec_post_len)
+            self.db.execute("DELETE FROM rec")
+            self.db.executemany(
+                "INSERT INTO rec (user_id, post_id) VALUES (?, ?)",
+                self._custom_rec_rows(result))
+            invalid = self.db.execute(
+                "SELECT rec.post_id FROM rec LEFT JOIN post USING (post_id) "
+                "WHERE post.post_id IS NULL LIMIT 1").fetchone()
+            if invalid:
+                raise ValueError(f"Unknown post {invalid[0]}")
+        except Exception:
+            self.db.execute("ROLLBACK TO custom_recsys")
+            raise
+        finally:
+            self.db.execute("RELEASE custom_recsys")
+
     async def update_rec_table(self):
+        if self.custom_recsys is not None:
+            self._update_custom_rec_table(self.custom_recsys)
+            return
+
         # Recsys(trace/user/post table), refresh rec table
         twitter_log.info("Starting to refresh recommendation system cache...")
         user_table = fetch_table_from_db(self.db_cursor, "user")
